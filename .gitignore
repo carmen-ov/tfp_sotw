@@ -1,0 +1,43 @@
+# Data never goes in Git: this block prevents that any data file is committed by accident
+data/
+*.dta
+*.csv
+*.xlsx
+*.xls
+*.parquet
+*.rds
+*.RData
+*.sav
+*.zip
+
+# Logs and scratch files: regenerated on every run, so there’s no point tracking them
+logs/
+*.log
+*.smcl
+scratch.do
+
+# LaTeX build files: the temporary files pdflatex creates to compile
+*.aux
+*.bbl
+*.blg
+*.fls
+*.fdb_latexmk
+*.out
+*.synctex.gz
+*.toc
+paper/*.pdf
+
+# R: session history, and PDFs that can be re-knitted from the .Rmd
+.Rhistory
+.Rproj.user/
+
+# Knitted notes (regenerated from .Rmd)
+notes/*.pdf
+notes/*.html
+
+# Windows clutter
+Thumbs.db
+desktop.ini
+
+# Exception: results tables in outputs/ are small and should be tracked
+!outputs/**/*.csv

@@ -1,0 +1,432 @@
+---
+title: "Database construction"
+author: "Carmen Oliver Vázquez"
+date: "`r format(Sys.Date(), '%Y-%m-%d')`"
+output:
+  pdf_document:
+    toc: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+
+knitr::opts_chunk$set(echo = TRUE, message = TRUE, warning = TRUE)
+
+# Uncomment to install packages
+#install.packages(c("arrow", "dplyr", "ggplot2", "here"))
+
+# Load packages
+library(arrow)
+library(dplyr)
+library(ggplot2)
+library(here)
+
+```
+
+# Goal
+
+I want to build the dataset (ds) we will use for the empirical mapping of the model. We are using the US electricity sector as our 
+laboratory and our data sources are EIA (Energy Information Administration), EPA (Environmental Protection Agency), CRSP, NOAA, FERC Form 1,
+and the Grid Operators. As much data as possible will be gathered from PUDL, which processes and links the EIA, EPA, and FERC files.
+
+We need a dataset that contains all electricity plants within the markets we focus on. These markets are:
+
+|              Balancing authority              |      Geography      |    Regulator    |
+| --------------------------------------------- | ------------------- | --------------- |
+| ERCOT (Electric Reliability Council of Texas) | Texas (90% of load) | Texas regulator |
+| PJM | from Mid-Atlantic to Chicago (HOW MUCH OF THE LOAD?) | FERC (Federal Energy Regulatory Commission) |
+| ISO NEw England | 6 NEw England states | FERC |
+
+<mark>PROPOSAL</mark> We could also add New York, as, according to the metadata from PUDL (core_eia__codes_balancing_authorities) 
+the state only has 1 balancing authority, ISO New York.
+
+To construct this ds, we need to
+1. Have a ds of all the plants available to us ("skeleton")
+2. Populate the ds with all the information that we need (e. g add the hourly operation data)
+
+To construct the skeleton, we will use the two tables where the canonical values for generators are set: 
+core_eia__860_scd_generators and core_eia__entity_generators.
+- core_eia__860_scd_generators: it includes the attributes of the generators that may vary from year to year
+- core_eia__entity_generators: it includes the set attributes of the generators
+Both tables compile information gathered from EIA-860 and EIA-923. The base of the skeleton will be core_eia__860_scd_generators, as it includes
+yearly data for each generator, and then the static information will be matched. Both datasets are stored in parquet format in PUDL's s3.
+
+
+# Data
+
+## Generators
+
+Load the scd ds and merge it with the ds with permanent information on the generators.
+
+```{r load data, eval=TRUE}
+
+generators_scd <- read_parquet(
+  "s3://pudl.catalyst.coop/nightly/core_eia860__scd_generators.parquet"
+)
+
+generators_entity <- read_parquet(
+  "s3://pudl.catalyst.coop/nightly/core_eia__entity_generators.parquet"
+)
+
+
+# Check dimensions match the ones on the PUDL website
+
+dim(generators_scd)
+dim(generators_entity)
+
+
+# Make sure all variables are loaded according to PUDL instructions 
+# (generator_id has to be a string)
+
+glimpse(generators_scd)
+glimpse(generators_entity)
+
+```
+
+
+```{r merge data, eval=TRUE}
+
+# PRIMARY KEYS
+#   generators_entity: plant_id_eia, generator_id
+#   generators_scd: plant_id_eia, generator_id, report_date
+
+# Check primary keys are unique identifiers
+
+generators_entity %>%
+  mutate(pk = paste(plant_id_eia, generator_id, sep = "_")) %>%
+  count(pk) %>%
+  filter(n>1)
+
+generators_scd %>%
+  mutate(pk = paste(plant_id_eia, generator_id, report_date, sep = "_")) %>%
+  count(pk) %>%
+  filter(n>1)
+
+# Check no missingness in primary keys
+
+generators_scd %>%
+  filter(is.na(generator_id) | is.na(plant_id_eia) | is.na(report_date))
+
+generators_entity %>%
+  filter(is.na(generator_id) | is.na(plant_id_eia))
+
+
+# Merge: replicate Stata's _match behavior to inspect matched/unmatched rows
+
+generators_scd <- generators_scd %>%
+  mutate(.in_scd = TRUE)
+
+generators_entity <- generators_entity %>%
+  mutate(.in_entity = TRUE)
+
+generators_canonical <- full_join(
+  generators_scd,
+  generators_entity,
+  by = join_by(plant_id_eia, generator_id),
+  suffix = c("_scd", "_entity"),
+) %>%
+  mutate(
+    .merge = case_when(
+      .in_scd == TRUE & is.na(.in_entity) ~ 1L,
+      is.na(.in_scd) & .in_entity == TRUE ~ 2L,
+      .in_scd == TRUE & .in_entity == TRUE ~ 3L
+    )
+  )
+
+# check the merge behavior
+table(factor(generators_canonical$.merge, levels = 1:3), useNA = "always") # all observations were matched properly
+
+generators_canonical <- generators_canonical %>%
+  subset(select = -.merge)
+
+# Observations should match those in scd and cols the sum of both - the 2 keys
+dim(generators_scd)[1] == dim(generators_canonical)[1]
+dim(generators_entity)[2] + dim(generators_scd)[2] - 2 == dim(generators_canonical)[2]
+
+generators_canonical <- generators_canonical %>%
+  subset(select = -c(.in_scd, .in_entity))
+
+rm(generators_entity, generators_scd)
+
+```
+
+
+## Plants
+
+Load the scd and entity and merge it.
+
+```{r load plant data, eval=TRUE}
+
+plants_scd <- read_parquet(
+  "s3://pudl.catalyst.coop/nightly/core_eia860__scd_plants.parquet"
+)
+
+plants_entity <- read_parquet(
+  "s3://pudl.catalyst.coop/nightly/core_eia__entity_plants.parquet"
+)
+
+
+# Check dimensions match the ones on the PUDL website
+
+dim(plants_scd)
+dim(plants_entity)
+
+
+# Make sure all variables are loaded according to PUDL instructions 
+# (generator_id has to be a string)
+
+glimpse(plants_scd)
+glimpse(plants_entity)
+
+```
+
+
+```{r merge data, eval=TRUE}
+
+# PRIMARY KEYS
+#   plants_entity: plant_id_eia
+#   plants_scd: plant_id_eia, report_date
+
+# Check primary keys are unique identifiers
+
+plants_entity %>%
+  count(plant_id_eia) %>%
+  filter(n>1)
+
+plants_scd %>%
+  mutate(pk = paste(plant_id_eia, report_date, sep = "_")) %>%
+  count(pk) %>%
+  filter(n>1)
+
+# Check no missingness in primary keys
+
+plants_scd %>%
+  filter(is.na(plant_id_eia) | is.na(report_date))
+
+plants_entity %>%
+  filter(is.na(plant_id_eia))
+
+
+# Merge: replicate Stata's _match behavior to inspect matched/unmatched rows
+
+plants_scd <- plants_scd %>%
+  mutate(.in_scd = TRUE)
+
+plants_entity <- plants_entity %>%
+  mutate(.in_entity = TRUE)
+
+plants_canonical <- full_join(
+  plants_scd,
+  plants_entity,
+  by = join_by(plant_id_eia),
+  suffix = c("_scd", "_entity")
+) %>%
+  mutate(
+    .merge = case_when(
+      .in_scd == TRUE & is.na(.in_entity) ~ 1L,
+      is.na(.in_scd) & .in_entity == TRUE ~ 2L,
+      .in_scd == TRUE & .in_entity == TRUE ~ 3L
+    )
+  )
+
+# check the merge behavior
+table(factor(plants_canonical$.merge, levels = 1:3), useNA = "always") 
+  
+  # 78 observations from entity did not find a match in scd
+     plants_canonical %>%
+       filter(.merge == 2L) %>%
+       nrow()
+
+  # A ticket has been opened with PUDL. While it is adressed, I will keep going as normal.
+
+plants_canonical <- plants_canonical %>%
+  subset(select = -.merge)
+
+# Observations should match those in scd and cols the sum of both - the 2 keys
+dim(plants_scd)[1] == dim(plants_canonical)[1]
+dim(plants_entity)[2] + dim(plants_scd)[2] - 1 == dim(plants_canonical)[2]
+
+plants_canonical <- plants_canonical %>%
+  subset(select = -c(.in_scd, .in_entity))
+
+rm(plants_entity, plants_scd)
+
+
+```
+
+## Merge generators and plants
+
+```{r merge generators and plants, eval=TRUE}
+
+# PRIMARY KEYS
+#   plants_canonical: plant_id_eia, report_date
+#   generators_canonical: plant_id_eia, generator_id, report_date
+
+
+# Check primary keys are unique identifiers
+
+plants_canonical %>%
+  mutate(pk = paste(plant_id_eia, report_date, sep = "_")) %>%
+  count(pk) %>%
+  filter(n>1)
+
+generators_canonical %>%
+  mutate(pk = paste(plant_id_eia, report_date, generator_id, sep = "_")) %>%
+  count(pk) %>%
+  filter(n>1)
+
+# Check no missingness in primary keys
+
+plants_canonical %>%
+  filter(is.na(plant_id_eia) | is.na(report_date)) # 78 observations with missing report date
+
+generators_canonical %>%
+  filter(is.na(plant_id_eia) | is.na(report_date) | is.na(generator_id))
+
+
+# Merge: replicate Stata's _match behavior to inspect matched/unmatched rows
+
+plants_canonical <- plants_canonical %>%
+  mutate(.in_plants = TRUE)
+
+generators_canonical <- generators_canonical %>%
+  mutate(.in_generators = TRUE)
+
+gen_plant <- full_join(
+  generators_canonical,
+  plants_canonical,
+  by = join_by(plant_id_eia, report_date),
+  suffix = c("_generators", "_plants")
+) %>%
+  mutate(
+    .merge = case_when(
+      .in_generators == TRUE & is.na(.in_plants) ~ 1L,
+      is.na(.in_generators) & .in_plants == TRUE ~ 2L,
+      .in_generators == TRUE & .in_plants == TRUE ~ 3L
+    )
+  )
+
+# check the merge behavior
+table(factor(gen_plant$.merge, levels = 1:3), useNA = "always")
+  # All generators are matched
+  # 2071 plants are not matched to a generator
+  
+gen_plant %>%
+       filter(.merge == 2L) %>%
+       nrow()
+
+gen_plant <- gen_plant %>%
+  subset(select = -.merge)
+
+# Observations should match those in scd and cols the sum of both - the 2 keys
+dim(gen_plant)[1] == dim(generators_canonical)[1] # there are more rows in the final ds because of the non-matched plants
+dim(generators_canonical)[2] + dim(plants_canonical)[2] - 2 == dim(gen_plant)[2] # number of variables does match
+
+gen_plant <- gen_plant %>%
+  subset(select = -c(.in_generators, .in_plants))
+
+rm(generators_canonical, plants_canonical)
+
+```
+
+There are a bunch of missing observations and non-matched cases. Overall, we have
+- 78 plants (entity) that were not matched with the varying components (plants_scd) >> this is an issue because in principle, the entity and scd of each facility type should match as they are two parts of the whole of canonical values
+- 2071 plants that were not matched to a generator >> this is an issue IFF those plants should have generators. If the plants are only for energy storage and are not meant to have generator, it shold not be a problem
+
+However, these are only a definitive issue if these cases are within the sample we are going to use. This sample will be limited by
+- Balancing authority: ERCOT, PJM, ISO New England
+- Utility: owners of the facility need to be withiN CRSP
+
+Thus, let's start limiting the sample to see whether this diminishes the sources of problems.
+
+```{r restrict sample, eval=TRUE}
+
+# Balancing authority restriction << comes from plant_scd >> balancing_authority_code_eia
+#   ERCOT: `ERCO`
+#   PJM: 
+#   ISO New England: `ISNE`
+# We can add New York (NYIS, one operator for the whole state), 
+
+gen_plant %>%
+  filter(
+    balancing_authority_code_eia == "ERCO" | 
+    balancing_authority_code_eia == "ISNE") %>%
+  count(balancing_authority_code_eia)
+
+```
+
+
+
+
+
+
+
+
+Now we inspect the skeleton dataset and check for missingness
+
+```{r inspect skeleton, eval=TRUE}
+
+glimpse(generators_canonical)
+
+# chech that for each generator-plant-date I have 1 entry
+
+generators_canonical %>%
+  mutate(pk = paste(plant_id_eia, generator_id, report_date, sep = "_")) %>%
+  count(pk) %>%
+  filter(n>1)
+
+# Check missingness
+for (x in seq_along(generators_canonical)) {
+  print(paste(
+    names(generators_canonical)[x],
+    sum(is.na(generators_canonical[[x]])),
+    sep = "_"
+    )
+  )
+}
+
+```
+
+There is a lot of missingness. The only variables without NA are the primary keys.
+I need to figure out why there are these many missing values and whether the
+missing values are observations that need to be dropped, or whether they are
+normal (e. g maybe there is a variable that is filled conditional on another
+variable like boiler fuel will only be answered when the generator has a boiler).
+
+Info from the PUDL data dictionaries and methodology
+- "If an attribute was reported inconsistently across the original EIA tables, 
+then it will show up as a null value"
+
+
+
+
+Sources, what each dataset contains, where it lives.
+
+
+```{r data-check, eval=FALSE}
+
+# Check the data format is correctly assigned 
+# (not important now beacuse this is yearly, 
+# but it will be important in montly data)
+generators_scd %>%
+  filter(plant_id_eia == 55933) %>%
+  head(generators_scd$report_date, n = 500)
+
+
+table (generators_scd$report_date, is.na(generators_scd$utility_id_eia))
+
+generators_scd %>%
+  filter(is.na(utility_id_eia)) %>%
+  table (generators_scd$plant_id_eia, is.na(generators_scd$utility_id_eia))
+#table (generators_scd$generator_id, is.na(generators_scd$utility_id_eia))
+
+generators_scd %>%
+  filter(is.na(utility_id_eia)) %>%
+  count(plant_id_eia)
+
+na.utility <- generators_scd %>%
+  filter(is.na(generators_scd$utility_id_eia))
+
+table(generators_canonical$prime_mover_code, generators_canonical$fuel_type_code_pudl, useNA = "always")
+
+```

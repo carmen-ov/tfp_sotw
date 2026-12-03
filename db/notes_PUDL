@@ -1,4 +1,14 @@
 
+PUDL gathers public energy datasts in the US and cleans, integrates, and standardizes them.
+
+A key thing it does for EIA data is generate canonical values for each EIA entity (boilers, plants, generators, utilities). It does this because EIA forms may inconsistently report some attributes/variables of these entities, so PUDL gathers all data and generates a golden standard for each attribute-entity. These canonical values are divided into 2 tables
+- Entity tables: the set attributes of the generators
+- Slowly changing dimentions (scd) tables: the attributes of the generators that may vary from year to year
+Both tables compile information gathered from EIA-860 and EIA-923.
+
+A ticket has been opened because of the 78 missing entity plants
+
+
 ## EIA-860
 
 Generator-level specific information about existing and planned generators and associated environmental equipment at electric power plants with 1 megawatt or greater of combined nameplate capacity

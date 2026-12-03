@@ -1,0 +1,60 @@
+## CODE TO BE RUN ON R
+
+# Load entity and sdc files
+
+plants_sdc <- read_parquet(
+  "s3://pudl.catalyst.coop/nightly/core_eia860__scd_plants.parquet"
+)
+
+plants_entity <- read_parquet(
+  "s3://pudl.catalyst.coop/nightly/core_eia__entity_plants.parquet"
+)
+
+
+# Check primary keys are unique identifiers
+
+plants_entity %>%
+  count(plant_id_eia) %>%
+  filter(n>1)
+
+plants_sdc %>%
+  mutate(pk = paste(plant_id_eia, report_date, sep = "_")) %>%
+  count(pk) %>%
+  filter(n>1)
+
+
+# Check no missingness in primary keys
+
+plants_sdc %>%
+  filter(is.na(plant_id_eia) | is.na(report_date))
+
+plants_entity %>%
+  filter(is.na(plant_id_eia))
+
+
+# Merge: replicate Stata's _match behavior to inspect matched/unmatched rows
+
+plants_sdc <- plants_sdc %>%
+  mutate(.in_sdc = TRUE)
+
+plants_entity <- plants_entity %>%
+  mutate(.in_entity = TRUE)
+
+plants_canonical <- full_join(
+  plants_sdc,
+  plants_entity,
+  by = join_by(plant_id_eia),
+  suffix = c("_sdc", "_entity")
+) %>%
+  mutate(
+    .merge = case_when(
+      .in_sdc == TRUE & is.na(.in_entity) ~ 1L,
+      is.na(.in_sdc) & .in_entity == TRUE ~ 2L,
+      .in_sdc == TRUE & .in_entity == TRUE ~ 3L
+    )
+  )
+
+# check the merge behavior
+table(factor(plants_canonical$.merge, levels = 1:3), useNA = "always") 
+
+# 78 observations from the entity file did not find a match in the scd file.
